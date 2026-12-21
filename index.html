@@ -633,6 +633,11 @@ const TXT = {
     relCsvFabrica: '⬇ 工場発注CSV',
     relVazio: 'この期間の入出庫はありません。',
     relErro: 'レポートを読み込めませんでした。',
+    relErroDetalhe: '原因：{m}',
+    erroSemJson: 'URLからデータが返ってきません（HTTP {s}）。Apps Script の公開（デプロイ）を確認してください。',
+    erroSemAcesso: 'Apps Script に接続できません。デプロイの「アクセスできるユーザー」が「全員」か、URL が正しいか確認してください。',
+    erroVersaoAntiga: 'Apps Script が古いバージョンのままです。「新しいバージョン」を公開してください。',
+    erroServidor: 'Apps Script からのエラー：{m}',
     avisoVersao: '⚠️ Apps Script の公開バージョンが古いままです。Apps Script の「Implantar > Gerenciar implantações」から新しいバージョンを公開してください。それまでレポート・複数商品の依頼・入荷／返品の機能は正しく動きません。',
     relLimite: '※ 最新 {n} 件を表示しています。全件はCSV出力で確認できます。',
     relNota: '※ このシステムから行った操作のみ集計されます（スプレッドシートを直接編集した分は含まれません）。数量の直接設定は、増減の差分を入庫／出庫として集計します。',
@@ -735,6 +740,11 @@ const TXT = {
     relCsvFabrica: '⬇ CSV pedidos à fábrica',
     relVazio: 'Nenhuma movimentação neste período.',
     relErro: 'Não foi possível carregar o relatório.',
+    relErroDetalhe: 'Causa: {m}',
+    erroSemJson: 'A URL não devolveu dados (HTTP {s}). Confira a publicação (implantação) do Apps Script.',
+    erroSemAcesso: 'Não foi possível acessar o Apps Script. Confira se o acesso da implantação está como "Qualquer pessoa" e se a URL está certa.',
+    erroVersaoAntiga: 'O Apps Script publicado está na versão antiga. Publique uma "Nova versão".',
+    erroServidor: 'Erro do Apps Script: {m}',
     avisoVersao: '⚠️ O Google Apps Script publicado ainda está na versão antiga. No Apps Script: Implantar > Gerenciar implantações > lápis > Versão: Nova versão > Implantar. Até lá, o relatório, o pedido com vários itens e o recebimento/devolução não funcionam direito.',
     relLimite: '* Mostrando as {n} mais recentes. Exporte o CSV para ver todas.',
     relNota: '* Só entram no relatório as movimentações feitas pelo sistema (edições direto na planilha não contam). Ajustes de valor exato são contados como entrada ou saída conforme a diferença.',
@@ -821,7 +831,7 @@ let backendAntigo = false;
 let solicitarTroca = false;       // o formulário de pedido foi aberto a partir de uma devolução
 let devolvendo = null;            // { item, funcionario } enquanto a janela de devolução está aberta
 let enviandoDevolucao = false;
-const relatorio = { aberto:false, modo:'mensal', ano:0, mes:0, usuario:'todos', dados:[], fabrica:[], fabricaErro:false, carregando:false, erro:false };
+const relatorio = { aberto:false, modo:'mensal', ano:0, mes:0, usuario:'todos', dados:[], fabrica:[], fabricaErro:false, carregando:false, erro:false, erroObj:null };
 
 /* =========================================================================
    COMUNICAÇÃO COM O GOOGLE SHEETS
@@ -831,9 +841,23 @@ function urlConfigurada(){ return CONFIG.scriptUrl.indexOf('COLE_AQUI') === -1; 
 async function buscarJson(tipo, extra){
   if(!urlConfigurada()) throw new Error('scriptUrl não configurada');
   const resposta = await fetch(CONFIG.scriptUrl + '?tipo=' + tipo + (extra || ''), { cache:'no-store' });
-  const dados = await resposta.json();
+  let dados;
+  try{ dados = await resposta.json(); }
+  catch(e){
+    // a URL respondeu, mas não com dados (por exemplo, uma página de erro ou de login do Google)
+    const erro = new Error('sem-json'); erro.codigo = 'sem-json'; erro.status = resposta.status; throw erro;
+  }
   if(!Array.isArray(dados)) throw new Error((dados && dados.erro) || 'resposta inesperada');
   return dados;
+}
+
+// Texto que explica a causa de uma falha ao buscar dados (aparece abaixo de "não foi possível carregar")
+function descreverErro(erro){
+  const msg = String((erro && erro.message) || erro || '');
+  if(erro && erro.codigo === 'sem-json') return t('erroSemJson', { s: erro.status });
+  if(erro && erro.name === 'TypeError') return t('erroSemAcesso');
+  if(msg === 'resposta de versão antiga') return t('erroVersaoAntiga');
+  return t('erroServidor', { m: msg });
 }
 
 async function postar(dados){
@@ -1685,6 +1709,7 @@ async function carregarMovimentos(){
   const ano = relatorio.ano;
   relatorio.carregando = true;
   relatorio.erro = false;
+  relatorio.erroObj = null;
   renderRelatorio();
   try{
     // os pedidos à fábrica vêm junto; se só eles falharem, o resto do relatório continua aparecendo
@@ -1705,6 +1730,7 @@ async function carregarMovimentos(){
     relatorio.dados = [];
     relatorio.fabrica = [];
     relatorio.erro = true;
+    relatorio.erroObj = erro;
   }
   relatorio.carregando = false;
   renderRelatorio();
@@ -1832,7 +1858,10 @@ function renderRelatorio(){
 
   const corpo = $('relCorpo');
   if(r.carregando){ corpo.textContent = t('carregando'); return; }
-  if(r.erro){ corpo.innerHTML = `<div class="rel-vazio">${esc(t('relErro'))}</div>`; return; }
+  if(r.erro){
+    corpo.innerHTML = `<div class="rel-vazio">${esc(t('relErro'))}<div class="rel-nota" style="margin-top:10px;">${esc(t('relErroDetalhe', { m: descreverErro(r.erroObj) }))}</div></div>`;
+    return;
+  }
 
   const periodo = movimentosFiltrados(true);
   const resumo = resumirMovimentos(periodo);
